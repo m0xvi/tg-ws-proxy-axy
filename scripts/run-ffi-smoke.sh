@@ -36,11 +36,12 @@ run_logged cargo-build env "CARGO_TARGET_DIR=$BUILD_DIR/target" cargo rustc \
 
 LIBRARY_PATH="$BUILD_DIR/target/release/libtgwsproxy.a"
 if [ ! -f "$LIBRARY_PATH" ]; then
-  LIBRARY_PATH="$BUILD_DIR/target/release/deps/libtgwsproxy.a"
+  LIBRARY_PATH="$(find "$BUILD_DIR/target/release" -type f -name 'libtgwsproxy*.a' -print -quit)"
 fi
 
-if [ ! -f "$LIBRARY_PATH" ]; then
-  echo "::error title=FFI smoke failure::Cargo completed but libtgwsproxy.a was not found."
+if [ -z "$LIBRARY_PATH" ] || [ ! -f "$LIBRARY_PATH" ]; then
+  echo "::error title=FFI smoke failure::Cargo completed but no libtgwsproxy static archive was found."
+  find "$BUILD_DIR/target/release" -maxdepth 3 -type f -print >&2
   exit 1
 fi
 
