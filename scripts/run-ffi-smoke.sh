@@ -9,7 +9,25 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 mkdir -p "$BUILD_DIR"
 
-CARGO_TARGET_DIR="$BUILD_DIR/target" cargo rustc \
+run_logged() {
+  name="$1"
+  shift
+  log_file="$BUILD_DIR/$name.log"
+  if "$@" >"$log_file" 2>&1; then
+    cat "$log_file"
+    return 0
+  else
+    status=$?
+    cat "$log_file" >&2
+    echo "::error title=FFI smoke failure::$name exited with status $status"
+    while IFS= read -r line; do
+      [ -n "$line" ] && echo "::error title=$name::$line"
+    done < "$log_file"
+    exit "$status"
+  fi
+}
+
+run_logged cargo-build env "CARGO_TARGET_DIR=$BUILD_DIR/target" cargo rustc \
   --manifest-path "$MANIFEST_PATH" \
   --lib \
   --release \
@@ -22,7 +40,7 @@ if [ ! -f "$LIBRARY_PATH" ]; then
 fi
 
 if [ ! -f "$LIBRARY_PATH" ]; then
-  echo "Cargo completed but libtgwsproxy.a was not found." >&2
+  echo "::error title=FFI smoke failure::Cargo completed but libtgwsproxy.a was not found."
   exit 1
 fi
 
@@ -36,19 +54,6 @@ case "$(uname -s)" in
 esac
 
 # shellcheck disable=SC2086
-cc -o "$BUILD_DIR/ffi_smoke" "$ROOT_DIR/tests/ffi_smoke.c" "$LIBRARY_PATH" $SYSTEM_LIBS
-
-SMOKE_LOG="$BUILD_DIR/ffi-smoke.log"
-set +e
-"$BUILD_DIR/ffi_smoke" >"$SMOKE_LOG" 2>&1
-SMOKE_STATUS=$?
-set -e
-cat "$SMOKE_LOG"
-if [ "$SMOKE_STATUS" -ne 0 ]; then
-  while IFS= read -r line; do
-    [ -n "$line" ] && echo "::error title=FFI smoke failure::$line"
-  done < "$SMOKE_LOG"
-  echo "FFI smoke binary exited with status $SMOKE_STATUS" >&2
-  exit "$SMOKE_STATUS"
-fi
+run_logged c-build cc -o "$BUILD_DIR/ffi_smoke" "$ROOT_DIR/tests/ffi_smoke.c" "$LIBRARY_PATH" $SYSTEM_LIBS
+run_logged ffi-test "$BUILD_DIR/ffi_smoke"
 echo "FFI smoke test passed"
