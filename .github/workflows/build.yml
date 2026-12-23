@@ -96,6 +96,34 @@ jobs:
           find app/build/outputs/apk -name "*.apk" -exec cp {} dist-android/ \;
           ls -lh dist-android/
 
+      - name: Verify Android APK can update the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PREVIOUS_TAG="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          mkdir -p previous-android
+          gh release download "$PREVIOUS_TAG" --pattern app-arm64-release.apk --dir previous-android
+          BUILD_TOOLS="$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
+          APKSIGNER="$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner"
+          AAPT="$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt"
+          OLD_APK="previous-android/app-arm64-release.apk"
+          NEW_APK="dist-android/app-arm64-release.apk"
+          old_signature="$("$APKSIGNER" verify --print-certs "$OLD_APK" | sed -n 's/Signer #1 certificate SHA-256 digest: //p' | head -n 1)"
+          new_signature="$("$APKSIGNER" verify --print-certs "$NEW_APK" | sed -n 's/Signer #1 certificate SHA-256 digest: //p' | head -n 1)"
+          if [ -z "$old_signature" ] || [ "$old_signature" != "$new_signature" ]; then
+            echo "::error::Android signing certificate differs from $PREVIOUS_TAG; refusing to publish an APK that cannot update the installed app."
+            exit 1
+          fi
+          old_package="$("$AAPT" dump badging "$OLD_APK" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)"
+          new_package="$("$AAPT" dump badging "$NEW_APK" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)"
+          old_code="$("$AAPT" dump badging "$OLD_APK" | sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p" | head -n 1)"
+          new_code="$("$AAPT" dump badging "$NEW_APK" | sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p" | head -n 1)"
+          if [ "$old_package" != "$new_package" ] || [ "$new_package" != "com.m0xvi.tgwsproxy.axy" ] || [ -z "$old_code" ] || [ -z "$new_code" ] || [ "$new_code" -le "$old_code" ]; then
+            echo "::error::Android package ID or versionCode is not upgrade-compatible with $PREVIOUS_TAG."
+            exit 1
+          fi
+          echo "APK signer and package ID match; versionCode increased from $old_code to $new_code."
+
       - uses: actions/upload-artifact@v4
         with:
           name: android-apks
@@ -112,6 +140,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
+
+      - name: Set iOS release version and build number
+        run: |
+          if [ -n "${{ inputs.release_tag }}" ]; then
+            RAW_TAG="${{ inputs.release_tag }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RAW_TAG="${GITHUB_REF#refs/tags/}"
+          else
+            RAW_TAG="v2.0.${{ github.run_number }}"
+          fi
+          VER_NAME="${RAW_TAG#v}"
+          VER_CODE=$(( 200 + ${{ github.run_number }} ))
+          echo "APP_VERSION_NAME=$VER_NAME" >> "$GITHUB_ENV"
+          echo "APP_VERSION_CODE=$VER_CODE" >> "$GITHUB_ENV"
 
       - name: Build unsigned IPAs (free & vpn)
         run: |
@@ -157,6 +199,45 @@ jobs:
             echo "tag_name=v2.0.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Verify iOS IPA can update the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_TAG: ${{ steps.tag.outputs.tag_name }}
+        run: |
+          PREVIOUS_TAG="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          mkdir -p previous-release
+          gh release download "$PREVIOUS_TAG" --pattern '*.ipa' --dir previous-release
+          python3 - <<'PY'
+          import os
+          import plistlib
+          import zipfile
+          from pathlib import Path
+
+          expected_version = os.environ["EXPECTED_TAG"].removeprefix("v")
+
+          def read_plist(ipa: Path, relative_path: str):
+              with zipfile.ZipFile(ipa) as archive:
+                  return plistlib.loads(archive.read(relative_path))
+
+          for name in ("TgWsProxy-free.ipa", "TgWsProxy-vpn.ipa"):
+              old_ipa = Path("previous-release") / name
+              new_ipa = Path("release-assets") / name
+              old_app = read_plist(old_ipa, "Payload/TgWsProxy.app/Info.plist")
+              new_app = read_plist(new_ipa, "Payload/TgWsProxy.app/Info.plist")
+              assert new_app["CFBundleIdentifier"] == old_app["CFBundleIdentifier"] == "com.m0xvi.kiixy", name
+              assert new_app["CFBundleShortVersionString"] == expected_version, name
+              assert int(new_app["CFBundleVersion"]) > int(old_app["CFBundleVersion"]), name
+
+              if name.endswith("-vpn.ipa"):
+                  path = "Payload/TgWsProxy.app/PlugIns/PacketTunnel.appex/Info.plist"
+                  old_ext = read_plist(old_ipa, path)
+                  new_ext = read_plist(new_ipa, path)
+                  assert new_ext["CFBundleIdentifier"] == old_ext["CFBundleIdentifier"] == "com.m0xvi.kiixy.tunnel"
+                  assert int(new_ext["CFBundleVersion"]) > int(old_ext["CFBundleVersion"])
+
+              print(f"{name}: bundle ID unchanged; version/build increased ({old_app['CFBundleShortVersionString']}/{old_app['CFBundleVersion']} -> {new_app['CFBundleShortVersionString']}/{new_app['CFBundleVersion']})")
+          PY
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -171,12 +252,10 @@ jobs:
 
             **Изменения в этой версии**
 
-            - **Исправлены периодические отвалы на проблемном провайдере:** при включённом Cloudflare ядро теперь проходит всю цепочку дальше — прямой WS с SNI-fronting, затем TCP/FakeTLS к датацентрам Telegram на порту `443` — вместо `no fallback available` и обрыва соединения.
-            - **Штраф порта 80 живёт все 5 минут:** после сбросов `101 → 0B` запрет на `:80` не отменяется сменой сети, пересбором кандидатов и настройкой `DISABLE_SECURE`; все CF-подключения принудительно идут на TLS `443`.
-            - **Sticky DNS + backoff:** при отказе системного резолвера возвращается последний рабочий IP вместо лавины `failed to lookup address information`; повторы подавлены на 2 с, доменный кандидат исключён в 3-с grace после переключения сети, пулы пересоздаются с задержкой 1.5 с.
-            - **Анти-шторм:** 12 отказов за 3 с включают 8-с паузу CF-гонок с уходом в прямой fallback, одинаковые ошибки пишутся в лог не чаще раза в 2 с.
-            - **Фоновые проверки и авто-восстановление (особенно iOS):** `IsProxyRunning()`, watchdog Network Extension раз в 10 с, проверки приложения по таймеру / foreground / смене сети / VPN-статуса / `BGAppRefreshTask` и вручную; Android foreground-сервис проверяет TCP-порт.
-            - Поведение маршрутов покрыто unit-тестом `test_network_state_survives_network_change`; CI проверяет `cargo check`, `cargo test --release --lib` и C FFI smoke.
+            - Логи закрытия WebSocket-сессий больше не скрывают объём переданных данных, количество пакетов и длительность. Это поможет отличить отсутствие исходящего трафика от закрытия соединения после передачи данных.
+            - Версии и номера сборки iOS IPA теперь соответствуют релизу и автоматически повышаются. Bundle ID приложения сохранён (`com.m0xvi.kiixy`), чтобы IPA можно было установить поверх предыдущей версии через тот же SideStore / Apple Account.
+            - CI проверяет, что Android APK сохраняет package ID и сертификат подписи предыдущего релиза и получает более высокий `versionCode`, чтобы его можно было установить обновлением.
+            - Изменение логирования носит диагностический характер и само по себе не гарантирует исправление зависания загрузки медиа.
 
             ---
 
@@ -191,10 +270,4 @@ jobs:
             - **`TgWsProxy-free.ipa`** — для установки через **AltStore / SideStore / Sideloadly** с обычным бесплатным Apple ID (фоновый режим работает через геолокацию `CoreLocation`)
             - **`TgWsProxy-vpn.ipa`** — для установки через **TrollStore / ESign / Feather** или платный сертификат разработчика (фоновый режим через системный `NetworkExtension PacketTunnel`)
 
-            ---
-            ### 🚀 Что включено в ядро (Rust 2.0)
-            - Обход DPI/ТСПУ в мобильных сетях: разделение `TLS ClientHello` на 3 TLS-рекорда посреди SNI + TCP-фрагментация `HTTP Host`
-            - Автоматическая мультипортовая гонка Cloudflare (`80`, `2052`, `8080`, `443`, `8443`) и пул чистых Anycast IP (`IPv4` + `IPv6`)
-            - Устойчивый DoH-резолвер (Яндекс DoH + прямой `8.8.8.8` + Google/AdGuard/Cloudflare)
-            - Поддержка любых пользовательских доменов (`.ru`, `.com`, `*.workers.dev`, `*.pages.dev`)
-            - Автоматический сброс пулов при переключении `Wi-Fi ↔ Мобильная сеть`
+            При обновлении через SideStore используйте тот же Apple Account и установите IPA поверх существующего приложения. Не удаляйте старую версию перед обновлением, чтобы сохранить данные.

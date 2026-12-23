@@ -671,11 +671,9 @@ fn emit(prefix: &str, msg: &str) {
     if trimmed.is_empty() || trimmed.starts_with("━━━") {
         return;
     }
-    if trimmed.contains("WS session closed") {
-        if let Some((before, _)) = trimmed.split_once(": ^") {
-            trimmed = before.trim();
-        }
-    }
+    // Keep per-session byte/packet/duration details in the in-app log ring.
+    // They are essential to diagnose half-open uploads and upstream disconnects;
+    // only identical complete lines are coalesced below.
     if trimmed.starts_with("[127.0.0.1:") {
         if let Some((_, rest)) = trimmed.split_once("] ") {
             trimmed = rest.trim();

@@ -73,6 +73,10 @@ fi
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$DEVELOPER_DIR/usr/bin:$PATH"
 
 BUNDLE_ID="com.m0xvi.kiixy"
+# CI passes a release version and monotonically increasing build number so an
+# IPA keeps the same bundle identity while installing as an update via SideStore.
+APP_VERSION_NAME="${APP_VERSION_NAME:-2.0.17}"
+APP_VERSION_CODE="${APP_VERSION_CODE:-217}"
 
 if [ "$SIMULATOR" -eq 1 ]; then
   SDK="iphonesimulator"
@@ -117,6 +121,8 @@ common_xcodebuild() {
     CODE_SIGNING_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO \
     CODE_SIGN_IDENTITY="" \
+    MARKETING_VERSION="$APP_VERSION_NAME" \
+    CURRENT_PROJECT_VERSION="$APP_VERSION_CODE" \
     "$@"
 }
 
