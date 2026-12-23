@@ -38,5 +38,17 @@ esac
 # shellcheck disable=SC2086
 cc -o "$BUILD_DIR/ffi_smoke" "$ROOT_DIR/tests/ffi_smoke.c" "$LIBRARY_PATH" $SYSTEM_LIBS
 
-"$BUILD_DIR/ffi_smoke"
+SMOKE_LOG="$BUILD_DIR/ffi-smoke.log"
+set +e
+"$BUILD_DIR/ffi_smoke" >"$SMOKE_LOG" 2>&1
+SMOKE_STATUS=$?
+set -e
+cat "$SMOKE_LOG"
+if [ "$SMOKE_STATUS" -ne 0 ]; then
+  while IFS= read -r line; do
+    [ -n "$line" ] && echo "::error title=FFI smoke failure::$line"
+  done < "$SMOKE_LOG"
+  echo "FFI smoke binary exited with status $SMOKE_STATUS" >&2
+  exit "$SMOKE_STATUS"
+fi
 echo "FFI smoke test passed"
