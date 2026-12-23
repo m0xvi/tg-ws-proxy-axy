@@ -61,24 +61,30 @@ android {
         localProperties.load(localPropertiesFile.inputStream())
     }
 
+    val configuredKeystorePath = System.getenv("ANDROID_KEYSTORE_FILE")
+        ?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty("KEYSTORE_FILE")
+    val resolvedKeystoreFile = configuredKeystorePath?.let { keyFile ->
+        // Резолвим путь: если начинается с "..", берём от корня проекта.
+        if (keyFile.startsWith("..")) file(rootDir.resolve(keyFile.substring(3))) else file(keyFile)
+    }
+    val signingStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+        ?: localProperties.getProperty("KEYSTORE_PASSWORD")
+    val signingKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
+        ?: localProperties.getProperty("KEY_ALIAS")
+    val signingKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+        ?: localProperties.getProperty("KEY_PASSWORD")
+
     signingConfigs {
         create("release") {
-            val keyFile = localProperties.getProperty("KEYSTORE_FILE")
-            if (keyFile != null) {
-                // Резолвим путь: если начинается с "..", берём от корня проекта
-                val resolvedFile = if (keyFile.startsWith("..")) {
-                    // ../release.keystore -> корень проекта / release.keystore
-                    file(rootDir.resolve(keyFile.substring(3)))
+            if (resolvedKeystoreFile != null) {
+                if (resolvedKeystoreFile.exists()) {
+                    storeFile = resolvedKeystoreFile
+                    storePassword = signingStorePassword
+                    keyAlias = signingKeyAlias
+                    keyPassword = signingKeyPassword
                 } else {
-                    file(keyFile)
-                }
-                if (resolvedFile.exists()) {
-                    storeFile = resolvedFile
-                    storePassword = localProperties.getProperty("KEYSTORE_PASSWORD")
-                    keyAlias = localProperties.getProperty("KEY_ALIAS")
-                    keyPassword = localProperties.getProperty("KEY_PASSWORD")
-                } else {
-                    println("WARNING: Keystore file not found: $keyFile (resolved: ${resolvedFile.absolutePath})")
+                    println("WARNING: Keystore file not found: ${resolvedKeystoreFile.absolutePath}")
                 }
             }
             enableV1Signing = true
@@ -95,20 +101,15 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            val keyFile = localProperties.getProperty("KEYSTORE_FILE")
-            val resolvedFile = if (keyFile != null && keyFile.startsWith("..")) {
-                file(rootDir.resolve(keyFile.substring(3)))
-            } else if (keyFile != null) {
-                file(keyFile)
-            } else null
-            
-            if (resolvedFile != null && resolvedFile.exists()) {
+            if (resolvedKeystoreFile != null && resolvedKeystoreFile.exists()) {
                 signingConfig = signingConfigs.getByName("release")
-                println("✅ Signing config applied: ${resolvedFile.absolutePath}")
+                println("✅ Signing config applied: ${resolvedKeystoreFile.absolutePath}")
+            } else if (System.getenv("REQUIRE_ANDROID_SIGNING") == "true") {
+                error("Stable Android signing keystore is required for release builds; configure the GitHub Actions signing secrets.")
             } else {
                 signingConfig = signingConfigs.getByName("debug")
-                println("⚠️ WARNING: Keystore not found, using debug signing so release APKs are installable")
-                println("   Looked for: ${resolvedFile?.absolutePath ?: keyFile}")
+                println("⚠️ WARNING: Keystore not found; using debug signing for this non-release build")
+                println("   Looked for: ${resolvedKeystoreFile?.absolutePath ?: configuredKeystorePath}")
             }
         }
     }
